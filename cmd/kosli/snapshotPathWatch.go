@@ -453,6 +453,14 @@ func (w *pathsWatch) specFileChanged(path string) bool {
 	if w.specLink == "" || !isUnder(filepath.Dir(w.specLink), path) {
 		return false
 	}
+	return w.specLinkRepointed()
+}
+
+// specLinkRepointed notices a new target even if the filesystem sent no event.
+func (w *pathsWatch) specLinkRepointed() bool {
+	if w.specLink == "" {
+		return false
+	}
 	target, err := filepath.EvalSymlinks(w.specLink)
 	if err != nil {
 		target = ""
@@ -605,13 +613,19 @@ func (w *pathsWatch) run(ctx context.Context, report func() error, timing watchT
 
 			quiet.Reset(pending.wait(time.Now()))
 		case <-repointCheck:
-			if !w.repointed() {
+			// A link replacement can go unreported by the filesystem watcher.
+			// Check the paths file as well as the artifacts on each tick.
+			specChanged := w.specLinkRepointed()
+			artifactChanged := w.repointed()
+			if !specChanged && !artifactChanged {
 				continue
 			}
 			logger.Debug("a watched path leads somewhere else than before")
-			// Reported even when the new target cannot be watched, so that a
-			// path that leads nowhere is seen as a failing report.
-			repointed, reportDue = true, true
+			// Report even if the new target cannot be watched or loaded.
+			repointed = repointed || artifactChanged
+			reloadAlways = reloadAlways || specChanged
+			reloadDue = reloadDue || specChanged
+			reportDue = true
 			quiet.Reset(pending.wait(time.Now()))
 		case <-quiet.C:
 			// select picks at random among ready cases, so the stop can be one.
